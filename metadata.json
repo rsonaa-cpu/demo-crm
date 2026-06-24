@@ -1,0 +1,6 @@
+{
+  "name": "VAV International School CRM",
+  "description": "VAV International School Student Portfolio CRM — a secure digital platform for student growth, creativity, achievements, and learning journey management.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

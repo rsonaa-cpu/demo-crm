@@ -1,0 +1,215 @@
+import React, { useState, useEffect } from 'react';
+import { motion, AnimatePresence } from 'motion/react';
+import { Sparkles, Cloud, CheckCircle, FileText, Settings, Database, RefreshCw, LogOut, ArrowRight, FileSpreadsheet } from 'lucide-react';
+import { initAuth, googleSignIn, logoutSession, getAccessToken } from '../lib/workspace.ts';
+
+interface WorkspaceSyncPanelProps {
+  onSyncReady?: (token: string, email: string) => void;
+  onDisconnect?: () => void;
+}
+
+export function WorkspaceSyncPanel({ onSyncReady, onDisconnect }: WorkspaceSyncPanelProps) {
+  const [googleUser, setGoogleUser] = useState<any>(null);
+  const [accessToken, setAccessToken] = useState<string | null>(null);
+  const [isConnecting, setIsConnecting] = useState(false);
+  const [syncStatus, setSyncStatus] = useState<'idle' | 'running' | 'success' | 'error'>('idle');
+  const [statusMessage, setStatusMessage] = useState<string>('');
+
+  useEffect(() => {
+    // Check if user is already authenticated
+    const unsubscribe = initAuth(
+      (user, token) => {
+        setGoogleUser(user);
+        setAccessToken(token);
+        if (onSyncReady) onSyncReady(token, user.email || '');
+
+        // Persist token server-side for automated background sync 24x7
+        fetch('/api/admin/sync-settings', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ settings: { accessToken: token } })
+        }).catch(err => console.error('Error saving access token server-side:', err));
+      },
+      () => {
+        setGoogleUser(null);
+        setAccessToken(null);
+        if (onDisconnect) onDisconnect();
+      }
+    );
+    return () => unsubscribe();
+  }, []);
+
+  const handleSignIn = async () => {
+    setIsConnecting(true);
+    setStatusMessage('');
+    try {
+      const res = await googleSignIn();
+      if (res) {
+        setGoogleUser(res.user);
+        setAccessToken(res.accessToken);
+        setSyncStatus('success');
+        setStatusMessage('Successfully synchronized and authenticated Google Drive & Google Sheets! 🎉');
+        if (onSyncReady) onSyncReady(res.accessToken, res.user.email || '');
+
+        // Persist token server-side for automated background sync 24x7
+        fetch('/api/admin/sync-settings', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ settings: { accessToken: res.accessToken } })
+        }).catch(err => console.error('Error saving access token server-side:', err));
+      }
+    } catch (err: any) {
+      console.warn('Workspace login error caught:', err);
+      setSyncStatus('error');
+      if (err.code === 'auth/popup-closed-by-user' || (err.message && err.message.includes('popup-closed-by-user'))) {
+        setStatusMessage('No worries! It looks like the Google authentication screen was closed before setup was complete. Tap the button to try again! 😊');
+      } else {
+        setStatusMessage(err.message || 'Authentication rejected by security policy or popped window blocked.');
+      }
+    } finally {
+      setIsConnecting(false);
+    }
+  };
+
+  const handleSignOut = async () => {
+    if (confirm('Are you sure you want to decouple your Google Workspace credentials? Sync triggers will pause.')) {
+      await logoutSession();
+      setGoogleUser(null);
+      setAccessToken(null);
+      setSyncStatus('idle');
+      setStatusMessage('');
+      if (onDisconnect) onDisconnect();
+    }
+  };
+
+  return (
+    <div className="bg-white p-5 rounded-3xl border border-slate-100 shadow-sm space-y-4 relative overflow-hidden" id="workspace-sync-panel">
+      <div className="absolute top-0 right-0 w-32 h-32 bg-sky-50 rounded-full blur-3xl -z-10" />
+
+      <div className="flex justify-between items-start">
+        <div className="space-y-1">
+          <div className="inline-flex items-center gap-1.5 px-2.5 py-0.5 bg-sky-50 text-[10px] font-extrabold text-sky-700 rounded-full border border-sky-100 uppercase tracking-wider font-mono">
+            <Cloud className="h-3 w-3 shrink-0" />
+            <span>Workspace Cloud Nodes</span>
+          </div>
+          <h3 className="text-sm font-extrabold text-slate-800 tracking-tight leading-snug">Google Interlinking Service</h3>
+        </div>
+
+        {googleUser && (
+          <div className="flex items-center gap-1.5 text-xs text-emerald-600 font-bold bg-emerald-50 px-2.5 py-1 rounded-xl border border-emerald-100 animate-pulse">
+            <div className="h-2 w-2 rounded-full bg-emerald-500" />
+            <span>Active Sync</span>
+          </div>
+        )}
+      </div>
+
+      <AnimatePresence mode="wait">
+        {!googleUser ? (
+          <motion.div
+            key="disconnected"
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            className="space-y-3"
+          >
+            <p className="text-xs text-slate-500 leading-relaxed font-semibold">
+              Log in with your school Google account below to automatically mirror all document uploads to a custom folder in **Google Drive** and live log events to a central **Google Sheets** worksheet!
+            </p>
+
+            <button
+              onClick={handleSignIn}
+              disabled={isConnecting}
+              className="gsi-material-button w-full cursor-pointer hover:shadow-md transition duration-200"
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                backgroundColor: 'white',
+                border: '1px solid #dadce0',
+                borderRadius: '12px',
+                padding: '10px 16px',
+                cursor: 'pointer'
+              }}
+            >
+              <div 
+                className="gsi-material-button-content-wrapper" 
+                style={{ display: 'flex', alignItems: 'center', gap: '12px' }}
+              >
+                <div className="gsi-material-button-icon" style={{ width: '18px', height: '18px', display: 'block' }}>
+                  <svg version="1.1" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 48" style={{ display: 'block' }}>
+                    <path fill="#EA4335" d="M24 9.5c3.54 0 6.71 1.22 9.21 3.6l6.85-6.85C35.9 2.38 30.47 0 24 0 14.62 0 6.51 5.38 2.56 13.22l7.98 6.19C12.43 13.72 17.74 9.5 24 9.5z"></path>
+                    <path fill="#4285F4" d="M46.98 24.55c0-1.57-.15-3.09-.38-4.55H24v9.02h12.94c-.58 2.96-2.26 5.48-4.78 7.18l7.73 6c4.51-4.18 7.09-10.36 7.09-17.65z"></path>
+                    <path fill="#FBBC05" d="M10.53 28.59c-.48-1.45-.76-2.99-.76-4.59s.27-3.14.76-4.59l-7.98-6.19C.92 16.46 0 20.12 0 24c0 3.88.92 7.54 2.56 10.78l7.97-6.19z"></path>
+                    <path fill="#34A853" d="M24 48c6.48 0 11.93-2.13 15.89-5.81l-7.73-6c-2.15 1.45-4.92 2.3-8.16 2.3-6.26 0-11.57-4.22-13.47-9.91l-7.98 6.19C6.51 42.62 14.62 48 24 48z"></path>
+                    <path fill="none" d="M0 0h48v48H0z"></path>
+                  </svg>
+                </div>
+                <span className="gsi-material-button-contents text-xs font-bold text-slate-700 font-display">
+                  {isConnecting ? 'Linking Account Security...' : 'Authorize Google Drive & Sheets'}
+                </span>
+              </div>
+            </button>
+            
+            {statusMessage && (
+              <p className="text-[10px] text-red-600 font-bold bg-red-50 p-2.5 rounded-xl border border-red-100">
+                ⚠️ {statusMessage}
+              </p>
+            )}
+          </motion.div>
+        ) : (
+          <motion.div
+            key="connected"
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            className="space-y-4"
+          >
+            <div className="p-3 bg-slate-50 border border-slate-200/50 rounded-2xl space-y-2 text-xs">
+              <div className="flex justify-between items-center text-[10px] text-slate-400 font-mono">
+                <span>CONNECTED SCHOOL ACCOUNT</span>
+                <span className="text-emerald-500 font-bold">READY</span>
+              </div>
+              <div className="flex items-center gap-2">
+                <div className="h-6 w-6 bg-gradient-to-tr from-sky-400 to-indigo-500 text-white text-[10px] font-bold uppercase rounded-full flex items-center justify-center">
+                  G
+                </div>
+                <span className="font-extrabold text-slate-700 truncate">{googleUser.email}</span>
+              </div>
+
+              <div className="pt-2 border-t space-y-1.5 text-[10px] text-slate-500 font-semibold">
+                <div className="flex items-center gap-1 text-[11px] font-bold text-slate-600">
+                  <FileText className="h-3 w-3 text-sky-500" />
+                  <span>Google Drive Portfolio Node:</span>
+                </div>
+                <p className="pl-4 text-slate-400 font-normal">
+                  My Drive / VAV School Student Portfolios / ...
+                </p>
+                <div className="flex items-center gap-1 text-[11px] font-bold text-slate-600 pt-1">
+                  <FileSpreadsheet className="h-3 w-3 text-emerald-500" />
+                  <span>Google Sheets Event Log:</span>
+                </div>
+                <p className="pl-4 text-slate-400 font-normal">
+                  "VAV Student Portfolio CRM Sync Logs"
+                </p>
+              </div>
+            </div>
+
+            {statusMessage && (
+              <p className="text-[10px] text-emerald-700 font-bold bg-emerald-50 p-2.5 rounded-xl border border-emerald-100">
+                {statusMessage}
+              </p>
+            )}
+
+            <button
+              onClick={handleSignOut}
+              className="w-full flex items-center justify-center gap-1.5 px-3 py-2 text-[10px] font-bold text-slate-500 hover:text-red-700 hover:bg-red-50 border border-slate-200 hover:border-red-100 rounded-xl transition cursor-pointer"
+            >
+              <LogOut className="h-3.5 w-3.5" />
+              <span>Decouple Google Workspace Session</span>
+            </button>
+          </motion.div>
+        )}
+      </AnimatePresence>
+    </div>
+  );
+}

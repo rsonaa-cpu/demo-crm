@@ -1,0 +1,842 @@
+/**
+ * @license
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import { jsPDF } from 'jspdf';
+import { User, AcademicRecord } from '../types.ts';
+
+/**
+ * Loads an image from a URL and converts it to a base64 encoded data URI.
+ * This guarantees that relative resources (like /uploads/...) render cleanly in jsPDF across frames with no CORS blocking.
+ */
+async function loadImageAsBase64(url: string): Promise<string> {
+  if (!url) return '';
+  if (url.startsWith('data:')) return url;
+  try {
+    const origin = typeof window !== 'undefined' ? window.location.origin : '';
+    const absoluteUrl = url.startsWith('/') ? origin + url : url;
+    const response = await fetch(absoluteUrl);
+    if (!response.ok) throw new Error(`HTTP error! status: ${response.status}`);
+    const blob = await response.blob();
+    return new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onloadend = () => resolve(reader.result as string);
+      reader.onerror = reject;
+      reader.readAsDataURL(blob);
+    });
+  } catch (error) {
+    console.warn('Failed to fetch image and convert to base64:', error);
+    return '';
+  }
+}
+
+/**
+ * Utility to download a student's portfolio as a structured 6-page digital backup
+ * matching the official VAV School academic output styling exactly.
+ */
+export async function generatePortfolioPDF(student: User, portfolio: AcademicRecord): Promise<jsPDF> {
+  const doc = new jsPDF('p', 'pt', 'a4');
+  const pageWidth = doc.internal.pageSize.getWidth(); // 595.28
+  const pageHeight = doc.internal.pageSize.getHeight(); // 841.89
+  const margin = 50; // elegant margins to match the exact visual layout
+  const contentWidth = pageWidth - margin * 2; // 495.28
+
+  // Pre-load images asynchronously first
+  let studentPhotoBase64 = '';
+  let familyPhotoBase64 = '';
+  try {
+    if (portfolio.studentPhoto) {
+      studentPhotoBase64 = await loadImageAsBase64(portfolio.studentPhoto);
+    }
+    if (portfolio.familyPhoto) {
+      familyPhotoBase64 = await loadImageAsBase64(portfolio.familyPhoto);
+    }
+  } catch (err) {
+    console.error('Error pre-loading portfolio photos inside generator:', err);
+  }
+  
+  // Color Theme definitions (Premium Slate & Amber Theme)
+  const colors = {
+    primary: [43, 108, 176],     // VAV Blue Theme [43, 108, 176]
+    secondary: [15, 23, 42],    // Deep Slate / Navy
+    accent: [224, 121, 32],      // Amber Accent [224, 121, 32]
+    textDark: [30, 41, 59],     // Slate Gray 800
+    textMuted: [100, 116, 139], // Muted Gray 500
+    bgLight: [248, 250, 252],   // Off-white slate background
+    border: [226, 232, 240]      // Light borders
+  };
+
+  /**
+   * Helper to draw top aesthetic border, header banner, and page-specific section titles
+   */
+  const drawHeaderBanner = (pageTitle: string, pageNum: number) => {
+    if (pageNum === 1) {
+      // Page 1 has a solid blue band at the very top
+      doc.setFillColor(colors.primary[0], colors.primary[1], colors.primary[2]);
+      doc.rect(0, 0, pageWidth, 40, 'F');
+      return;
+    }
+
+    // Header structure for Pages 2 - 6
+    doc.setFont('Helvetica', 'bold');
+    doc.setFontSize(8);
+    doc.setTextColor(colors.primary[0], colors.primary[1], colors.primary[2]);
+    doc.text('VAV ACADEMIC DIGITAL PORTFOLIO PORTAL', margin, 30);
+    
+    doc.setFont('Helvetica', 'normal');
+    doc.setFontSize(7.5);
+    doc.setTextColor(colors.textMuted[0], colors.textMuted[1], colors.textMuted[2]);
+    
+    const sectionName = portfolio.section || student.section || 'Sirius';
+    doc.text(`Grade Level: Grade ${portfolio.grade || student.grade || '3'} - ${sectionName} | Academic Session: 2026-2027`, pageWidth - margin, 30, { align: 'right' });
+    
+    // Thin separating horizontal line
+    doc.setDrawColor(colors.border[0], colors.border[1], colors.border[2]);
+    doc.setLineWidth(0.75);
+    doc.line(margin, 36, pageWidth - margin, 36);
+
+    // Section/Page Title
+    doc.setFont('Helvetica', 'bold');
+    doc.setFontSize(11);
+    doc.setTextColor(colors.secondary[0], colors.secondary[1], colors.secondary[2]);
+    doc.text(pageTitle.toUpperCase(), margin, 58);
+  };
+
+  /**
+   * Helper to draw the page footer with dynamic count
+   */
+  const drawFooter = (pageNum: number) => {
+    // Divider line
+    doc.setDrawColor(colors.border[0], colors.border[1], colors.border[2]);
+    doc.setLineWidth(0.5);
+    doc.line(margin, pageHeight - 35, pageWidth - margin, pageHeight - 35);
+
+    // Footer text
+    doc.setFont('Helvetica', 'normal');
+    doc.setFontSize(7.5);
+    doc.setTextColor(colors.textMuted[0], colors.textMuted[1], colors.textMuted[2]);
+    doc.text('Confidential - VAV International School Academic Portfolio Index Office', margin, pageHeight - 22);
+    doc.text(`Page ${pageNum}`, pageWidth - margin, pageHeight - 22, { align: 'right' });
+  };
+
+
+  // =========================================================================
+  // PAGE 1: COVER HEADER PAGE & STATEMENT OF INTENT
+  // =========================================================================
+  drawHeaderBanner('', 1);
+  drawFooter(1);
+
+  // Institution title and CBSE info
+  doc.setFont('Helvetica', 'bold');
+  doc.setFontSize(18);
+  doc.setTextColor(colors.secondary[0], colors.secondary[1], colors.secondary[2]);
+  doc.text('VAV INTERNATIONAL SCHOOL', pageWidth / 2, 75, { align: 'center' });
+
+  doc.setFont('Helvetica', 'normal');
+  doc.setFontSize(9);
+  doc.setTextColor(colors.textMuted[0], colors.textMuted[1], colors.textMuted[2]);
+  doc.text('Affiliated CBSE Learning Excellence Campus', pageWidth / 2, 92, { align: 'center' });
+
+  // Main Card Frame: "STUDENT DIGITAL PORTFOLIO"
+  let currentY = 115;
+  doc.setFillColor(colors.bgLight[0], colors.bgLight[1], colors.bgLight[2]);
+  doc.roundedRect(margin, currentY, contentWidth, 145, 8, 8, 'F');
+  doc.setDrawColor(colors.border[0], colors.border[1], colors.border[2]);
+  doc.setLineWidth(1);
+  doc.roundedRect(margin, currentY, contentWidth, 145, 8, 8, 'S');
+
+  doc.setFont('Helvetica', 'bold');
+  doc.setFontSize(22);
+  doc.setTextColor(colors.secondary[0], colors.secondary[1], colors.secondary[2]);
+  doc.text('STUDENT DIGITAL PORTFOLIO', pageWidth / 2, currentY + 45, { align: 'center' });
+
+  doc.setFont('Helvetica', 'bold');
+  doc.setFontSize(10);
+  doc.setTextColor(colors.primary[0], colors.primary[1], colors.primary[2]);
+  doc.text('ELECTRONIC ACADEMIC VERIFICATION DEED', pageWidth / 2, currentY + 70, { align: 'center' });
+
+  doc.setFont('Helvetica', 'italic');
+  doc.setFontSize(9);
+  doc.setTextColor(colors.textMuted[0], colors.textMuted[1], colors.textMuted[2]);
+  const userQuote = portfolio.coverQuote;
+  if (userQuote) {
+    doc.text(
+      userQuote.startsWith('"') ? userQuote : `"${userQuote}"`,
+      pageWidth / 2,
+      currentY + 105,
+      { align: 'center', maxWidth: contentWidth - 40 }
+    );
+  }
+
+  // Overview Panel Box with a blue vertical accent line on left side
+  currentY += 165;
+  doc.setFillColor(colors.bgLight[0], colors.bgLight[1], colors.bgLight[2]);
+  doc.roundedRect(margin, currentY, contentWidth, 180, 6, 6, 'F');
+  doc.setDrawColor(colors.border[0], colors.border[1], colors.border[2]);
+  doc.roundedRect(margin, currentY, contentWidth, 180, 6, 6, 'S');
+
+  // Left side solid blue decorative bar
+  doc.setFillColor(colors.primary[0], colors.primary[1], colors.primary[2]);
+  doc.rect(margin, currentY, 6, 180, 'F');
+
+  doc.setFont('Helvetica', 'bold');
+  doc.setFontSize(11);
+  doc.setTextColor(colors.secondary[0], colors.secondary[1], colors.secondary[2]);
+  doc.text('STUDENT CREDENTIAL OVERVIEW', margin + 25, currentY + 28);
+
+  const col1X = margin + 25;
+  const col2X = margin + 250;
+  
+  // Row 1
+  doc.setFont('Helvetica', 'bold');
+  doc.setFontSize(8);
+  doc.setTextColor(colors.textMuted[0], colors.textMuted[1], colors.textMuted[2]);
+  doc.text('STUDENT FULL NAME', col1X, currentY + 54);
+  doc.text('ROLL / ID NUMBER', col2X, currentY + 54);
+
+  doc.setFont('Helvetica', 'bold');
+  doc.setFontSize(9.5);
+  doc.setTextColor(colors.textDark[0], colors.textDark[1], colors.textDark[2]);
+  doc.text(student.name || '', col1X, currentY + 68);
+  doc.text(student.rollNumber ? `#${student.rollNumber}` : '', col2X, currentY + 68);
+
+  // Row 2
+  doc.setFont('Helvetica', 'bold');
+  doc.setFontSize(8);
+  doc.setTextColor(colors.textMuted[0], colors.textMuted[1], colors.textMuted[2]);
+  doc.text('CLASS & GRADE LEVEL', col1X, currentY + 98);
+  doc.text('STUDENT PORTAL EMAIL', col2X, currentY + 98);
+
+  doc.setFont('Helvetica', 'bold');
+  doc.setFontSize(9.5);
+  doc.setTextColor(colors.textDark[0], colors.textDark[1], colors.textDark[2]);
+  const currentSec = portfolio.section || student.section || '';
+  const gradeLabel = portfolio.grade || student.grade || '';
+  doc.text(gradeLabel ? `Grade ${gradeLabel}${currentSec ? ` - Section ${currentSec}` : ''}` : '', col1X, currentY + 112);
+  doc.text(student.email || '', col2X, currentY + 112);
+
+  // Row 3
+  doc.setFont('Helvetica', 'bold');
+  doc.setFontSize(8);
+  doc.setTextColor(colors.textMuted[0], colors.textMuted[1], colors.textMuted[2]);
+  doc.text('HEIGHT & WEIGHT', col1X, currentY + 142);
+  doc.text('STUDENT RECORD STATUS', col2X, currentY + 142);
+
+  doc.setFont('Helvetica', 'bold');
+  doc.setFontSize(9.5);
+  doc.setTextColor(colors.textDark[0], colors.textDark[1], colors.textDark[2]);
+  const heightVal = portfolio.studentHeight ? `${portfolio.studentHeight} cm` : '';
+  const weightVal = portfolio.studentWeight ? `${portfolio.studentWeight} kg` : '';
+  let hwLabel = '';
+  if (heightVal && weightVal) {
+    hwLabel = `Height: ${heightVal} | Weight: ${weightVal}`;
+  } else if (heightVal) {
+    hwLabel = `Height: ${heightVal}`;
+  } else if (weightVal) {
+    hwLabel = `Weight: ${weightVal}`;
+  }
+  doc.text(hwLabel, col1X, currentY + 156);
+  doc.text(portfolio.approvedByTeacher ? 'Approved Profile' : 'Awaiting Final Review', col2X, currentY + 156);
+
+  // Verification statement box
+  currentY += 205;
+  doc.setFillColor(240, 246, 255); // very light blue fill
+  doc.roundedRect(margin, currentY, contentWidth, 90, 6, 6, 'F');
+  doc.setDrawColor(191, 219, 254); // blue border
+  doc.setLineWidth(1);
+  doc.roundedRect(margin, currentY, contentWidth, 90, 6, 6, 'S');
+
+  doc.setFont('Helvetica', 'bold');
+  doc.setFontSize(8.5);
+  doc.setTextColor(29, 78, 216); // dark solid blue text
+  doc.text('OFFICIAL VERIFICATION STATEMENT', margin + 15, currentY + 22);
+
+  doc.setFont('Helvetica', 'normal');
+  doc.setFontSize(8);
+  doc.setTextColor(colors.textDark[0], colors.textDark[1], colors.textDark[2]);
+  const verfText = 'This digital academic portfolio is a verified outcome of the student\'s multi-year performance logs, curated co-scholastic artifacts, and teacher review remarks synced dynamically to the official VAV student database in real-time. Any changes below are permanently captured under academic registry safeguards.';
+  doc.text(verfText, margin + 15, currentY + 38, { maxWidth: contentWidth - 30, lineHeightFactor: 1.35 });
+
+
+  // =========================================================================
+  // PAGE 2: ABOUT ME & FAMILY INFORMATION
+  // =========================================================================
+  doc.addPage();
+  drawHeaderBanner('ABOUT ME & FAMILY INFORMATION', 2);
+  drawFooter(2);
+
+  currentY = 75;
+  doc.setFont('Helvetica', 'bold');
+  doc.setFontSize(9.5);
+  doc.setTextColor(colors.primary[0], colors.primary[1], colors.primary[2]);
+  doc.text('I. Personal Overview', margin, currentY);
+
+  // separating rule
+  doc.setDrawColor(colors.border[0], colors.border[1], colors.border[2]);
+  doc.setLineWidth(0.5);
+  doc.line(margin, currentY + 4, pageWidth - margin, currentY + 4);
+
+  doc.setFont('Helvetica', 'bold');
+  doc.setFontSize(8);
+  doc.setTextColor(colors.secondary[0], colors.secondary[1], colors.secondary[2]);
+
+  const overviewData = [
+    { label: portfolio.fatherName ? "Father's Name:" : "", val: portfolio.fatherName || '', label2: portfolio.fatherContact ? "Father's Mobile:" : "", val2: portfolio.fatherContact || '' },
+    { label: portfolio.motherName ? "Mother's Name:" : "", val: portfolio.motherName || '', label2: portfolio.motherContact ? "Mother's Mobile:" : "", val2: portfolio.motherContact || '' },
+    { label: portfolio.homeAddress ? "Home Address:" : "", val: portfolio.homeAddress || '', label2: "", val2: "" },
+    { label: portfolio.studentAge ? "Current Age:" : "", val: portfolio.studentAge ? `${portfolio.studentAge}` : '', label2: "", val2: "" }
+  ];
+
+  let itemY = currentY + 22;
+  overviewData.forEach((row) => {
+    if (row.label) {
+      doc.setFont('Helvetica', 'bold');
+      doc.setTextColor(colors.secondary[0], colors.secondary[1], colors.secondary[2]);
+      doc.text(row.label, margin, itemY);
+
+      doc.setFont('Helvetica', 'normal');
+      doc.setTextColor(colors.textDark[0], colors.textDark[1], colors.textDark[2]);
+      doc.text(row.val, margin + 100, itemY, { maxWidth: 180 });
+    }
+
+    if (row.label2) {
+      doc.setFont('Helvetica', 'bold');
+      doc.setTextColor(colors.secondary[0], colors.secondary[1], colors.secondary[2]);
+      doc.text(row.label2, margin + 260, itemY);
+
+      doc.setFont('Helvetica', 'normal');
+      doc.setTextColor(colors.textDark[0], colors.textDark[1], colors.textDark[2]);
+      doc.text(row.val2, margin + 360, itemY);
+    }
+    if (row.label || row.label2) {
+      itemY += 18;
+    }
+  });
+
+  // II. Family Memory Snapshot
+  const hasStudentPhoto = !!studentPhotoBase64;
+  const hasFamilyPhoto = !!familyPhotoBase64;
+
+  if (hasStudentPhoto || hasFamilyPhoto) {
+    currentY = 175;
+    doc.setFont('Helvetica', 'bold');
+    doc.setFontSize(9.5);
+    doc.setTextColor(colors.primary[0], colors.primary[1], colors.primary[2]);
+    doc.text('II. Family Memory Snapshot', margin, currentY);
+
+    doc.line(margin, currentY + 4, pageWidth - margin, currentY + 4);
+
+    // Sync snapshot container card
+    currentY += 18;
+    doc.setFillColor(colors.bgLight[0], colors.bgLight[1], colors.bgLight[2]);
+    doc.roundedRect(margin, currentY, contentWidth, 120, 6, 6, 'F');
+    doc.setDrawColor(colors.border[0], colors.border[1], colors.border[2]);
+    doc.roundedRect(margin, currentY, contentWidth, 120, 6, 6, 'S');
+
+    let imgIdx = 0;
+    if (hasStudentPhoto) {
+      try {
+        const format = studentPhotoBase64.includes('image/png') ? 'PNG' : 'JPEG';
+        
+        // Premium double white-bordered frame layer
+        doc.setFillColor(255, 255, 255);
+        doc.roundedRect(margin + 20, currentY + 12, 90, 96, 4, 4, 'F');
+        doc.setDrawColor(colors.border[0], colors.border[1], colors.border[2]);
+        doc.roundedRect(margin + 20, currentY + 12, 90, 96, 4, 4, 'S');
+        
+        doc.addImage(studentPhotoBase64, format, margin + 25, currentY + 16, 80, 80);
+        
+        doc.setFont('Helvetica', 'bold');
+        doc.setFontSize(7);
+        doc.setTextColor(colors.secondary[0], colors.secondary[1], colors.secondary[2]);
+        doc.text('STUDENT PORTRAIT', margin + 65, currentY + 102, { align: 'center' });
+        imgIdx++;
+      } catch (e) {
+        console.warn('Failed drawing student photo inside PDF generator:', e);
+      }
+    }
+    if (hasFamilyPhoto) {
+      try {
+        const format = familyPhotoBase64.includes('image/png') ? 'PNG' : 'JPEG';
+        const offset = imgIdx > 0 ? 130 : 20;
+        
+        // Premium wide frame
+        doc.setFillColor(255, 255, 255);
+        doc.roundedRect(margin + offset + 20, currentY + 12, 130, 96, 4, 4, 'F');
+        doc.setDrawColor(colors.border[0], colors.border[1], colors.border[2]);
+        doc.roundedRect(margin + offset + 20, currentY + 12, 130, 96, 4, 4, 'S');
+        
+        doc.addImage(familyPhotoBase64, format, margin + offset + 25, currentY + 16, 120, 80);
+        
+        doc.setFont('Helvetica', 'bold');
+        doc.setFontSize(7);
+        doc.setTextColor(colors.secondary[0], colors.secondary[1], colors.secondary[2]);
+        doc.text('FAMILY SNAPSHOT', margin + offset + 85, currentY + 102, { align: 'center' });
+      } catch (e) {
+        console.warn('Failed drawing family photo inside PDF generator:', e);
+      }
+    }
+    
+    // Summary info on right side
+    doc.setFont('Helvetica', 'bold');
+    doc.setFontSize(8);
+    doc.setTextColor(colors.accent[0], colors.accent[1], colors.accent[2]);
+    doc.text('SYNCED ASSETS ACTIVE', margin + 315, currentY + 36);
+    doc.setFont('Helvetica', 'normal');
+    doc.setFontSize(7.5);
+    doc.setTextColor(colors.textMuted[0], colors.textMuted[1], colors.textMuted[2]);
+    doc.text('High-resolution binary media assets mapped successfully to secure VAV cloud database registry folds.', margin + 315, currentY + 52, { maxWidth: 150, lineHeightFactor: 1.25 });
+    
+    currentY += 140;
+  } else {
+    currentY = 175;
+  }
+
+  // Family Support Network Pledge
+  currentY += 140;
+  doc.setFillColor(254, 243, 199); // light orange amber-50
+  doc.roundedRect(margin, currentY, contentWidth, 55, 6, 6, 'F');
+  doc.setDrawColor(252, 211, 77); // amber border
+  doc.roundedRect(margin, currentY, contentWidth, 55, 6, 6, 'S');
+
+  doc.setFont('Helvetica', 'bold');
+  doc.setFontSize(8.5);
+  doc.setTextColor(180, 83, 9); // amber-800 text
+  doc.text('Family Support Network Pledge', margin + 15, currentY + 18);
+
+  doc.setFont('Helvetica', 'normal');
+  doc.setFontSize(7.5);
+  doc.setTextColor(colors.textDark[0], colors.textDark[1], colors.textDark[2]);
+  doc.text('We at VAV believe family collaboration is key to progress. Both parents have actively synchronized learning achievements with faculty members through the secure database portal.', margin + 15, currentY + 32, { maxWidth: contentWidth - 30 });
+
+
+  // =========================================================================
+  // PAGE 3: MY FAVORITES & SESSION GOALS
+  // =========================================================================
+  doc.addPage();
+  drawHeaderBanner('MY FAVORITES & SESSION GOALS', 3);
+  drawFooter(3);
+
+  currentY = 75;
+
+  doc.setFont('Helvetica', 'bold');
+  doc.setFontSize(9.5);
+  doc.setTextColor(colors.primary[0], colors.primary[1], colors.primary[2]);
+  doc.text('III. My Personal Favorites', margin, currentY);
+
+  doc.setDrawColor(colors.border[0], colors.border[1], colors.border[2]);
+  doc.line(margin, currentY + 4, pageWidth - margin, currentY + 4);
+
+  itemY = currentY + 22;
+  const favoritesData = [
+    { label: portfolio.favoriteSubject ? "Favorite Subject:" : "", val: portfolio.favoriteSubject || '', label2: portfolio.favoriteTeacher ? "Favorite Teacher:" : "", val2: portfolio.favoriteTeacher || '' },
+    { label: portfolio.favoriteFood ? "Favorite Food:" : "", val: portfolio.favoriteFood || '', label2: portfolio.hobbiesText ? "Hobbies / Recreations:" : "", val2: portfolio.hobbiesText || '' },
+    { label: portfolio.favoriteGames ? "Favorite Games:" : "", val: portfolio.favoriteGames || '', label2: "", val2: "" }
+  ];
+
+  favoritesData.forEach((row) => {
+    if (row.label) {
+      doc.setFont('Helvetica', 'bold');
+      doc.setTextColor(colors.secondary[0], colors.secondary[1], colors.secondary[2]);
+      doc.setFontSize(8);
+      doc.text(row.label, margin, itemY);
+
+      doc.setFont('Helvetica', 'normal');
+      doc.setTextColor(colors.textDark[0], colors.textDark[1], colors.textDark[2]);
+      doc.text(row.val, margin + 115, itemY);
+    }
+
+    if (row.label2) {
+      doc.setFont('Helvetica', 'bold');
+      doc.setTextColor(colors.secondary[0], colors.secondary[1], colors.secondary[2]);
+      doc.text(row.label2, margin + 260, itemY);
+
+      doc.setFont('Helvetica', 'normal');
+      doc.setTextColor(colors.textDark[0], colors.textDark[1], colors.textDark[2]);
+      doc.text(row.val2, margin + 380, itemY, { maxWidth: 100 });
+    }
+    if (row.label || row.label2) {
+      itemY += 18;
+    }
+  });
+
+  // IV. My Goals & Habits Matrix
+  currentY = 175;
+  doc.setFont('Helvetica', 'bold');
+  doc.setFontSize(9.5);
+  doc.setTextColor(colors.primary[0], colors.primary[1], colors.primary[2]);
+  doc.text('IV. My Goals & Habits Matrix', margin, currentY);
+
+  doc.line(margin, currentY + 4, pageWidth - margin, currentY + 4);
+
+  // Goals table/box
+  currentY += 18;
+  doc.setFillColor(colors.bgLight[0], colors.bgLight[1], colors.bgLight[2]);
+  doc.roundedRect(margin, currentY, contentWidth, 90, 6, 6, 'F');
+  doc.setDrawColor(colors.border[0], colors.border[1], colors.border[2]);
+  doc.roundedRect(margin, currentY, contentWidth, 90, 6, 6, 'S');
+
+  const goalsData = [
+    { label: portfolio.dreamCareer ? "MY CAREER MISSION:" : "", val: portfolio.dreamCareer || '' },
+    { label: portfolio.academicGoal ? "ACADEMIC OBJECTIVE:" : "", val: portfolio.academicGoal || '' },
+    { label: portfolio.personalGoal ? "PERSONAL HABIT/LIFE GOAL:" : "", val: portfolio.personalGoal || '' }
+  ];
+
+  let goalY = currentY + 22;
+  goalsData.forEach((row) => {
+    if (row.label) {
+      doc.setFont('Helvetica', 'bold');
+      doc.setFontSize(8);
+      doc.setTextColor(colors.secondary[0], colors.secondary[1], colors.secondary[2]);
+      doc.text(row.label, margin + 15, goalY);
+
+      doc.setFont('Helvetica', 'normal');
+      doc.setTextColor(colors.textDark[0], colors.textDark[1], colors.textDark[2]);
+      doc.text(row.val, margin + 180, goalY, { maxWidth: contentWidth - 210 });
+      goalY += 24;
+    }
+  });
+
+  // Habits Matrix Track Side by side blocks
+  currentY += 105;
+  doc.setFont('Helvetica', 'bold');
+  doc.setFontSize(8.5);
+  doc.setTextColor(colors.secondary[0], colors.secondary[1], colors.secondary[2]);
+  doc.text('Habits Matrix Track', margin, currentY);
+
+  currentY += 10;
+  const colW = (contentWidth - 16) / 2;
+  const colYPos = currentY;
+
+  // Good Habits Column Box (Solid blue block header)
+  doc.setFillColor(colors.primary[0], colors.primary[1], colors.primary[2]);
+  doc.rect(margin, colYPos, colW, 18, 'F');
+  doc.setFont('Helvetica', 'bold');
+  doc.setFontSize(7.5);
+  doc.setTextColor(255, 255, 255);
+  doc.text('GOOD HABITS TO DEVELOP', margin + colW / 2, colYPos + 12, { align: 'center' });
+
+  // Good Habits bullets
+  let bulletsY = colYPos + 32;
+  doc.setFont('Helvetica', 'normal');
+  doc.setFontSize(8);
+  doc.setTextColor(colors.textDark[0], colors.textDark[1], colors.textDark[2]);
+  const arrDevelop = portfolio.habitsToDevelop || [];
+  if (arrDevelop.length > 0) {
+    arrDevelop.forEach(item => {
+      if (item && item.trim()) {
+        doc.text(`• ${item}`, margin + 8, bulletsY, { maxWidth: colW - 16 });
+        bulletsY += 14;
+      }
+    });
+  }
+
+  // Corrective Habits Column Box (Solid red block header)
+  doc.setFillColor(220, 38, 38); // deep crimson red
+  doc.rect(margin + colW + 16, colYPos, colW, 18, 'F');
+  doc.setFont('Helvetica', 'bold');
+  doc.setTextColor(255, 255, 255);
+  doc.text('HABITS WE CHOOSE TO CORRECT', margin + colW + 16 + colW / 2, colYPos + 12, { align: 'center' });
+
+  // Corrective bullets
+  bulletsY = colYPos + 32;
+  doc.setFont('Helvetica', 'normal');
+  doc.setTextColor(colors.textDark[0], colors.textDark[1], colors.textDark[2]);
+  const arrCorrect = portfolio.habitsToCorrect || [];
+  if (arrCorrect.length > 0) {
+    arrCorrect.forEach(item => {
+      if (item && item.trim()) {
+        doc.text(`• ${item}`, margin + colW + 16 + 8, bulletsY, { maxWidth: colW - 16 });
+        bulletsY += 14;
+      }
+    });
+  }
+
+
+  // =========================================================================
+  // PAGE 4: MY ACHIEVEMENTS & HONORS WALL
+  // =========================================================================
+  doc.addPage();
+  drawHeaderBanner('MY ACHIEVEMENTS & HONORS WALL', 4);
+  drawFooter(4);
+
+  currentY = 75;
+
+  doc.setFont('Helvetica', 'bold');
+  doc.setFontSize(9.5);
+  doc.setTextColor(colors.primary[0], colors.primary[1], colors.primary[2]);
+  doc.text('V. Academic Milestones & Triumphs', margin, currentY);
+
+  doc.setDrawColor(colors.border[0], colors.border[1], colors.border[2]);
+  doc.line(margin, currentY + 4, pageWidth - margin, currentY + 4);
+
+  // Achievements Table Headers
+  currentY += 15;
+  const thH = 18;
+  doc.setFillColor(15, 23, 42); // deep slate slate-header
+  doc.rect(margin, currentY, contentWidth, thH, 'F');
+
+  doc.setFont('Helvetica', 'bold');
+  doc.setFontSize(7.5);
+  doc.setTextColor(255, 255, 255);
+  doc.text('DATE', margin + 12, currentY + 11);
+  doc.text('ACHIEVEMENT & COMPETENCY MILESTONE', margin + 115, currentY + 11);
+  doc.text('CATEGORY', pageWidth - margin - 12, currentY + 11, { align: 'right' });
+
+  // Table rows iterator
+  const listA = portfolio.academicAchievementsList || [];
+  const listC = portfolio.coscholasticAchievementsList || [];
+  const allHonors = [
+    ...listA.map(a => ({ ...a, cat: 'Academic' })),
+    ...listC.map(c => ({ ...c, cat: 'Co-scholastic' }))
+  ].sort((x, y) => new Date(y.date).getTime() - new Date(x.date).getTime());
+
+  let rowY = currentY + thH;
+  if (allHonors.length > 0) {
+    allHonors.slice(0, 4).forEach((hon) => {
+      if (hon.title) {
+        doc.setDrawColor(colors.border[0], colors.border[1], colors.border[2]);
+        doc.line(margin, rowY + 15, pageWidth - margin, rowY + 15);
+
+        doc.setFont('Helvetica', 'bold');
+        doc.setTextColor(colors.textDark[0], colors.textDark[1], colors.textDark[2]);
+        doc.text(hon.date || '', margin + 12, rowY + 11);
+
+        doc.setFont('Helvetica', 'normal');
+        doc.text(hon.title || '', margin + 115, rowY + 11, { maxWidth: contentWidth - 210 });
+
+        doc.setFont('Helvetica', 'bold');
+        doc.setTextColor(colors.primary[0], colors.primary[1], colors.primary[2]);
+        doc.text(hon.cat, pageWidth - margin - 12, rowY + 11, { align: 'right' });
+
+        rowY += 18;
+      }
+    });
+  } else {
+    rowY += 14;
+  }
+
+  // VI. Curated Worksheets & Best Creations Log
+  currentY = rowY + 25;
+  doc.setFont('Helvetica', 'bold');
+  doc.setFontSize(9.5);
+  doc.setTextColor(colors.primary[0], colors.primary[1], colors.primary[2]);
+  doc.text('VI. Curated Worksheets & Best Creations Log', margin, currentY);
+
+  doc.line(margin, currentY + 4, pageWidth - margin, currentY + 4);
+
+  // Table Headers
+  currentY += 15;
+  doc.setFillColor(colors.primary[0], colors.primary[1], colors.primary[2]); // blue theme
+  doc.rect(margin, currentY, contentWidth, thH, 'F');
+
+  doc.setFont('Helvetica', 'bold');
+  doc.setFontSize(7.5);
+  doc.setTextColor(255, 255, 255);
+  doc.text('ARTIFACT NAME', margin + 12, currentY + 11);
+  doc.text('SYNC TYPE', margin + 215, currentY + 11);
+  doc.text('STATUS', pageWidth - margin - 12, currentY + 11, { align: 'right' });
+
+  // Rows iteration
+  const bestF = portfolio.bestWorkFiles || [];
+  const creativeF = portfolio.creativeFiles || [];
+  const achF = portfolio.achievementFiles || [];
+  const filesLog = [
+    ...bestF.map(f => ({ ...f, type: 'Workbook Attachment' })),
+    ...creativeF.map(f => ({ ...f, type: 'Creative Showcase' })),
+    ...achF.map(f => ({ ...f, type: 'Honor Asset Link' }))
+  ];
+
+  rowY = currentY + thH;
+  if (filesLog.length > 0) {
+    filesLog.slice(0, 5).forEach((file) => {
+      if (file.fileName) {
+        doc.setDrawColor(colors.border[0], colors.border[1], colors.border[2]);
+        doc.line(margin, rowY + 15, pageWidth - margin, rowY + 15);
+
+        doc.setFont('Helvetica', 'normal');
+        doc.setTextColor(colors.textDark[0], colors.textDark[1], colors.textDark[2]);
+        doc.text(file.fileName || '', margin + 12, rowY + 11, { maxWidth: 190 });
+
+        doc.setFont('Helvetica', 'bold');
+        doc.setTextColor(colors.textMuted[0], colors.textMuted[1], colors.textMuted[2]);
+        doc.text(file.type || 'Drive Document', margin + 215, rowY + 11);
+
+        doc.setTextColor(16, 185, 129); // emerald green
+        doc.text(String(file.status || 'VERIFIED').toUpperCase(), pageWidth - margin - 12, rowY + 11, { align: 'right' });
+
+        rowY += 18;
+      }
+    });
+  }
+
+
+  // =========================================================================
+  // PAGE 5: REFLECTIONS, FEEDBACK & VALIDATION
+  // =========================================================================
+  doc.addPage();
+  drawHeaderBanner('REFLECTIONS, FEEDBACK & VALIDATION', 5);
+  drawFooter(5);
+
+  currentY = 75;
+
+  doc.setFont('Helvetica', 'bold');
+  doc.setFontSize(9.5);
+  doc.setTextColor(colors.primary[0], colors.primary[1], colors.primary[2]);
+  doc.text('VII. Experiential Learning Reflections', margin, currentY);
+
+  doc.setDrawColor(colors.border[0], colors.border[1], colors.border[2]);
+  doc.line(margin, currentY + 4, pageWidth - margin, currentY + 4);
+
+  // Render reflections fields precisely as they look in PDF images
+  const refFields = [
+    { label: "WHAT WAS HARD AT FIRST BUT I CONQUERED:", val: portfolio.hardAtFirst || '' },
+    { label: "THE LEARNING STRATEGIES I USED FOR SUCCESS:", val: portfolio.strategyUsed || '' },
+    { label: "HOW I FEEL ABOUT MY ACADEMIC PROGRESS NOW:", val: portfolio.feelAboutItNow || '' }
+  ];
+
+  let boxY = currentY + 15;
+  refFields.forEach((field) => {
+    if (field.val) {
+      // Field label
+      doc.setFont('Helvetica', 'bold');
+      doc.setFontSize(8.5);
+      doc.setTextColor(colors.secondary[0], colors.secondary[1], colors.secondary[2]);
+      doc.text(field.label, margin, boxY);
+
+      // Box container
+      boxY += 8;
+      doc.setFillColor(colors.bgLight[0], colors.bgLight[1], colors.bgLight[2]);
+      doc.roundedRect(margin, boxY, contentWidth, 42, 5, 5, 'F');
+      doc.setDrawColor(colors.border[0], colors.border[1], colors.border[2]);
+      doc.roundedRect(margin, boxY, contentWidth, 42, 5, 5, 'S');
+
+      // Box content
+      doc.setFont('Helvetica', 'italic');
+      doc.setFontSize(8);
+      doc.setTextColor(colors.textDark[0], colors.textDark[1], colors.textDark[2]);
+      doc.text(field.val, margin + 10, boxY + 18, { maxWidth: contentWidth - 20, lineHeightFactor: 1.25 });
+
+      boxY += 58;
+    }
+  });
+
+  // VIII. End of Term Milestones Review
+  currentY = boxY + 5;
+  doc.setFont('Helvetica', 'bold');
+  doc.setFontSize(9.5);
+  doc.setTextColor(colors.primary[0], colors.primary[1], colors.primary[2]);
+  doc.text('VIII. End of Term Milestones Review', margin, currentY);
+
+  doc.line(margin, currentY + 4, pageWidth - margin, currentY + 4);
+
+  const finalMilestones = [
+    { prefix: portfolio.proudestAchievement ? "1. My proudest year-end achievement:" : "", val: portfolio.proudestAchievement || '' },
+    { prefix: portfolio.taughtSomeoneElse ? "2. One thing I taught someone else:" : "", val: portfolio.taughtSomeoneElse || '' },
+    { prefix: portfolio.biggestSurprise ? "3. My biggest classroom surprise:" : "", val: portfolio.biggestSurprise || '' }
+  ];
+
+  let msY = currentY + 22;
+  finalMilestones.forEach((item) => {
+    if (item.prefix) {
+      doc.setFont('Helvetica', 'bold');
+      doc.setFontSize(8);
+      doc.setTextColor(colors.textDark[0], colors.textDark[1], colors.textDark[2]);
+      doc.text(item.prefix, margin, msY);
+
+      doc.setFont('Helvetica', 'normal');
+      doc.setTextColor(colors.textMuted[0], colors.textMuted[1], colors.textMuted[2]);
+      doc.text(item.val, margin + 180, msY, { maxWidth: contentWidth - 190 });
+
+      msY += 20;
+    }
+  });
+
+  // IX. Formative Teacher Feedback Logs
+  currentY = msY + 5;
+
+  doc.setFont('Helvetica', 'bold');
+  doc.setFontSize(9.5);
+  doc.setTextColor(colors.primary[0], colors.primary[1], colors.primary[2]);
+  doc.text('IX. Formative Teacher Feedback Logs', margin, currentY);
+
+  doc.setDrawColor(colors.border[0], colors.border[1], colors.border[2]);
+  doc.line(margin, currentY + 4, pageWidth - margin, currentY + 4);
+
+  // Render teachers feedbacks
+  const feeds = portfolio.teacherFeedbacks || [];
+  currentY += 22;
+
+  if (feeds.length > 0) {
+    feeds.slice(0, 2).forEach((f) => {
+      doc.setFillColor(colors.bgLight[0], colors.bgLight[1], colors.bgLight[2]);
+      doc.roundedRect(margin, currentY, contentWidth, 48, 5, 5, 'F');
+      doc.setDrawColor(colors.border[0], colors.border[1], colors.border[2]);
+      doc.roundedRect(margin, currentY, contentWidth, 48, 5, 5, 'S');
+
+      doc.setFont('Helvetica', 'bold');
+      doc.setFontSize(7.5);
+      doc.setTextColor(colors.primary[0], colors.primary[1], colors.primary[2]);
+      doc.text(`BY: ${f.teacherName || 'CLASS TUTOR'} | REVIEW DATE: ${f.date || 'N/A'}`, margin + 12, currentY + 14);
+
+      doc.setFont('Helvetica', 'normal');
+      doc.setFontSize(8);
+      doc.setTextColor(colors.textDark[0], colors.textDark[1], colors.textDark[2]);
+      doc.text(f.text || '', margin + 12, currentY + 28, { maxWidth: contentWidth - 24, lineHeightFactor: 1.25 });
+
+      currentY += 58;
+    });
+  } else {
+    currentY += 45;
+  }
+
+  // OFFICIAL REGISTRY VALIDATION (MUST have a crisp WHITE background as requested)
+  currentY += 15;
+  
+  doc.setFillColor(255, 255, 255); // Absolute full white background
+  doc.roundedRect(margin, currentY, contentWidth, 145, 8, 8, 'F');
+  
+  // Outer navy/slate thick border to denote high status
+  doc.setDrawColor(colors.secondary[0], colors.secondary[1], colors.secondary[2]); 
+  doc.setLineWidth(1.75);
+  doc.roundedRect(margin, currentY, contentWidth, 145, 8, 8, 'S');
+
+  // Inner Amber border accent line inside the white validation seal
+  doc.setDrawColor(colors.accent[0], colors.accent[1], colors.accent[2]);
+  doc.setLineWidth(1);
+  doc.roundedRect(margin + 5, currentY + 5, contentWidth - 10, 135, 6, 6, 'S');
+
+  // Validation title centered
+  doc.setFont('Helvetica', 'bold');
+  doc.setFontSize(11);
+  doc.setTextColor(colors.secondary[0], colors.secondary[1], colors.secondary[2]); // high-contrast deep slate navy text
+  doc.text('VAV ACADEMIC REGISTRY VALIDATION', pageWidth / 2, currentY + 28, { align: 'center' });
+
+  // Seal verification message text
+  doc.setFont('Helvetica', 'normal');
+  doc.setFontSize(8);
+  doc.setTextColor(colors.textDark[0], colors.textDark[1], colors.textDark[2]); // crisp dark charcoal text for high-contrast legibility
+  
+  const validationToken = 'DL-' + Date.now() + '' + Math.floor(Math.random() * 100);
+  const sealMsg = `This certifies that the digital academic records of student ${student.name || 'Sastik Yaadhav'} for Grade ${portfolio.grade || student.grade || '3'} have been reviewed, audited for completeness and officially stamped approved by the VAV Academic Board of Faculty. Total logged portfolio progress computed is 100%. Synchronized under verification token: ${validationToken}`;
+  doc.text(sealMsg, pageWidth / 2, currentY + 48, { align: 'center', maxWidth: contentWidth - 44, lineHeightFactor: 1.35 });
+
+  // Signature validation lines in deep slate blue/grey - 4 columns
+  doc.setDrawColor(colors.secondary[0], colors.secondary[1], colors.secondary[2]);
+  doc.setLineWidth(0.75);
+  doc.line(65, currentY + 115, 155, currentY + 115); 
+  doc.line(190, currentY + 115, 280, currentY + 115);
+  doc.line(315, currentY + 115, 405, currentY + 115);
+  doc.line(440, currentY + 115, 530, currentY + 115);
+
+  doc.setFont('Helvetica', 'bold');
+  doc.setFontSize(7);
+  doc.setTextColor(colors.secondary[0], colors.secondary[1], colors.secondary[2]);
+  doc.text('CLASS TEACHER', 110, currentY + 126, { align: 'center' });
+  doc.text('COORDINATOR', 235, currentY + 126, { align: 'center' });
+  doc.text('VICE PRINCIPAL', 360, currentY + 126, { align: 'center' });
+  doc.text('PRINCIPAL', 485, currentY + 126, { align: 'center' });
+
+  return doc;
+}

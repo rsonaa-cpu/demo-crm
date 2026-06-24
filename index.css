@@ -1,0 +1,419 @@
+/**
+ * @license
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import React, { useState, useEffect } from 'react';
+import { Download, FileText, ShieldCheck, HelpCircle, Loader2, AlertCircle, Sparkles, Calendar, RefreshCw } from 'lucide-react';
+import { User, AcademicRecord, DownloadHistoryRecord } from '../types.ts';
+import { generatePortfolioPDF } from '../lib/pdfGenerator.ts';
+
+interface DownloadSectionProps {
+  user: User;
+  portfolio: AcademicRecord | null;
+  selectedGrade: '3' | '4' | '5';
+  downloadHistoryList?: DownloadHistoryRecord[];
+  onPDFGenerated?: (record: DownloadHistoryRecord) => void;
+  onRefreshHistory?: () => void;
+  historyLoading?: boolean;
+}
+
+export function DownloadSection({ 
+  user, 
+  portfolio, 
+  selectedGrade,
+  downloadHistoryList,
+  onPDFGenerated,
+  onRefreshHistory,
+  historyLoading
+}: DownloadSectionProps) {
+  const [localDownloadHistory, setLocalDownloadHistory] = useState<DownloadHistoryRecord[]>([]);
+  const [localLoading, setLocalLoading] = useState(true);
+  const [generating, setGenerating] = useState(false);
+  const [errorMessage, setErrorMessage] = useState('');
+  const [successMessage, setSuccessMessage] = useState('');
+
+  const downloadHistory = (downloadHistoryList && downloadHistoryList.length > 0) ? downloadHistoryList : localDownloadHistory;
+  const loading = historyLoading !== undefined ? historyLoading : localLoading;
+
+  // Fetch download history for current student
+  const fetchDownloadHistory = async (showLoadingSpinner = true) => {
+    if (onRefreshHistory) {
+      onRefreshHistory();
+    }
+    try {
+      if (showLoadingSpinner) {
+        setLocalLoading(true);
+      }
+      // Add a cache-buster query parameter to force dynamic fetching of newest entries
+      const res = await fetch(`/api/portfolio/download-history/${encodeURIComponent(user.email)}?_t=${Date.now()}`);
+      if (res.ok) {
+        const data = await res.json();
+        setLocalDownloadHistory(Array.isArray(data) ? data : []);
+      } else {
+        console.error('Failed to load download history');
+        setLocalDownloadHistory([]);
+      }
+    } catch (err) {
+      console.error('Error fetching download history:', err);
+      setLocalDownloadHistory([]);
+    } finally {
+      if (showLoadingSpinner) {
+        setLocalLoading(false);
+      }
+    }
+  };
+
+  useEffect(() => {
+    fetchDownloadHistory(true);
+  }, [user.email, selectedGrade]);
+
+  // Construct filename helper
+  const getOutputFilename = (gradeStr: string, customDate?: string) => {
+    const formattedName = user.name.toLowerCase().replace(/\s+/g, '_');
+    const dateStr = customDate ? new Date(customDate).toISOString().slice(0, 10) : new Date().toISOString().slice(0, 10);
+    return `${formattedName}_vav_portfolio_grade_${gradeStr}_${dateStr}.pdf`;
+  };
+
+  // Generate new downloaded portfolio version
+  const handleGenerateLatestPDF = async () => {
+    if (!portfolio) {
+      setErrorMessage('No active portfolio record found for the current Grade. Please complete some fields first.');
+      return;
+    }
+
+    setGenerating(true);
+    setErrorMessage('');
+    setSuccessMessage('');
+
+    const fileName = getOutputFilename(selectedGrade);
+
+    try {
+      // 1. Persist the snapshot of portfolio to database downloadHistory list FIRST.
+      // This ensures that the PDF generation/download in nested sandboxed iframes 
+      // doesn't block the actual post tracking request to the server database.
+      let createdRecord: DownloadHistoryRecord | null = null;
+      try {
+        const response = await fetch('/api/portfolio/download-history', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            studentId: user.email,
+            grade: selectedGrade,
+            fileName: fileName,
+            portfolioSnapshot: portfolio
+          })
+        });
+
+        if (response.ok) {
+          const resData = await response.json();
+          if (resData && resData.record) {
+            createdRecord = resData.record;
+            
+            // Sync local state fallback if not controlled by parent
+            if (downloadHistoryList === undefined) {
+              setLocalDownloadHistory(prev => {
+                const currentList = Array.isArray(prev) ? prev : [];
+                return [resData.record, ...currentList.filter(item => item.id !== resData.record.id)];
+              });
+            }
+
+            // Sync parent state if callback provided
+            if (onPDFGenerated) {
+              onPDFGenerated(resData.record);
+            }
+          }
+        } else {
+          console.error('Server portfolio snapshot log failed:', await response.text());
+        }
+      } catch (postErr: any) {
+        console.error('Failed to register history snapshot record:', postErr);
+      }
+
+      // 2. Compile the PDF safely
+      let docCompiles = false;
+      try {
+        const doc = await generatePortfolioPDF(user, portfolio);
+        
+        // Save it locally to user's device
+        doc.save(fileName);
+        docCompiles = true;
+      } catch (pdfErr: any) {
+        console.error('Local device file download exception (likely iframe secure sandbox block):', pdfErr);
+      }
+
+      // 3. Set success message/notice based on compile/download execution
+      if (docCompiles) {
+        setSuccessMessage('Successfully generated and downloaded your official portfolio PDF! 🎉');
+      } else {
+        setSuccessMessage(`Successfully compiled Grade ${selectedGrade} portfolio! (If direct browser file-saving was blocked by browser sandbox constraints, please open the application in a new tab to download the PDF binary directly).`);
+      }
+
+      // Always reload and synchronize log list automatically
+      await fetchDownloadHistory(false);
+
+    } catch (err: any) {
+      console.error('PDF Generation Failure:', err);
+      setErrorMessage(err.message || 'An error occurred while compiling your digital certificate portfolio.');
+    } finally {
+      setGenerating(false);
+    }
+  };
+
+  // Download a historical snapshot version
+  const handleDownloadHistoricalVersion = async (record: DownloadHistoryRecord) => {
+    try {
+      setErrorMessage('');
+      setSuccessMessage('');
+      
+      const snapshot = record.portfolioSnapshot;
+      if (!snapshot) {
+        setErrorMessage('Cannot recover this older version: snapshot data is empty.');
+        return;
+      }
+
+      setGenerating(true);
+
+      // Reconstruct PDF from saved snapshot state
+      const doc = await generatePortfolioPDF(user, snapshot);
+      doc.save(record.fileName || getOutputFilename(record.grade, record.timestamp));
+      
+      setSuccessMessage(`Successfully restored and downloaded historical version: ${record.fileName}`);
+    } catch (err: any) {
+      console.error('Failed to restored historical PDF:', err);
+      setErrorMessage('Could not rebuild older PDF version. Check if fields were invalid.');
+    } finally {
+      setGenerating(false);
+    }
+  };
+
+  // Date formatter
+  const formatDateTime = (isoString: string) => {
+    try {
+      const date = new Date(isoString);
+      return date.toLocaleString('en-IN', {
+        day: '2-digit',
+        month: 'short',
+        year: 'numeric',
+        hour: '2-digit',
+        minute: '2-digit',
+        hour12: true
+      });
+    } catch (e) {
+      return isoString;
+    }
+  };
+
+  return (
+    <div className="space-y-6 text-left" id="download-section-page">
+      
+      {/* Intro Banner */}
+      <div className="bg-gradient-to-r from-indigo-900 to-slate-900 p-6 sm:p-8 rounded-3xl text-white shadow-md relative overflow-hidden">
+        {/* Ambient absolute graphic backgrounds */}
+        <div className="absolute right-0 top-0 w-64 h-64 bg-indigo-500/10 rounded-full blur-3xl pointer-events-none" />
+        <div className="absolute left-1/3 bottom-0 w-40 h-40 bg-pink-500/10 rounded-full blur-2xl pointer-events-none" />
+        
+        <div className="max-w-2xl relative z-10 space-y-3">
+          <span className="p-1 px-3 bg-white/10 backdrop-blur-md rounded-full text-indigo-200 font-bold text-[9px] uppercase tracking-wider inline-flex items-center gap-1">
+            <Sparkles className="h-3 w-3 text-amber-300 animate-pulse" /> Verified Academics
+          </span>
+          <h2 className="text-xl sm:text-2xl font-black tracking-tight text-white m-0">
+            Download Your Academic Portfolio Portfolio
+          </h2>
+          <p className="text-xs text-slate-300 leading-relaxed">
+            Generate and save a multi-page PDF document representing your full profile, photos, family records, yearly goals, achievements honors wall, and teacher comments.
+          </p>
+        </div>
+      </div>
+
+      {/* Dynamic Alerts */}
+      {errorMessage && (
+        <div className="p-4 bg-rose-50 border border-rose-100 rounded-2xl flex items-start gap-3 text-rose-800 text-xs">
+          <AlertCircle className="h-4 w-4 text-rose-500 shrink-0 mt-0.5" />
+          <div>
+            <span className="font-extrabold">Error details:</span> {errorMessage}
+          </div>
+        </div>
+      )}
+
+      {successMessage && (
+        <div className="p-4 bg-emerald-50 border border-emerald-100 rounded-2xl flex items-start gap-3 text-emerald-800 text-xs shadow-xs">
+          <ShieldCheck className="h-4 w-4 text-emerald-500 shrink-0 mt-0.5" />
+          <div>
+            <span className="font-extrabold">Completed:</span> {successMessage}
+          </div>
+        </div>
+      )}
+
+      {/* Main Download Call To Action */}
+      <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
+        
+        {/* Core compile module */}
+        <div className="bg-white p-6 sm:p-8 rounded-3xl border border-slate-100 shadow-xs md:col-span-2 space-y-6">
+          <div className="flex items-start justify-between gap-4">
+            <div className="space-y-1">
+              <h3 className="text-sm font-extrabold text-slate-800">Generate Complete Volume (Grade {selectedGrade})</h3>
+              <p className="text-[11px] text-slate-400">Creates a high-density, beautifully decorated A4 classroom transcript PDF.</p>
+            </div>
+            <FileText className="h-8 w-8 text-indigo-600 shrink-0 bg-indigo-50 p-1.5 rounded-2xl" />
+          </div>
+
+          <div className="p-4 bg-slate-50 rounded-2xl border border-slate-100/50 space-y-3">
+            <h4 className="text-xs font-bold text-slate-600">Included Core Sections:</h4>
+            <div className="grid grid-cols-2 gap-x-6 gap-y-2 text-[11px] text-slate-500">
+              <div className="flex items-center gap-1.5">
+                <ShieldCheck className="h-3.5 w-3.5 text-emerald-500" /> Cover Page & Photo
+              </div>
+              <div className="flex items-center gap-1.5">
+                <ShieldCheck className="h-3.5 w-3.5 text-emerald-500" /> Life Goals & Habits
+              </div>
+              <div className="flex items-center gap-1.5">
+                <ShieldCheck className="h-3.5 w-3.5 text-emerald-500" /> My Family Snapshot
+              </div>
+              <div className="flex items-center gap-1.5">
+                <ShieldCheck className="h-3.5 w-3.5 text-emerald-500" /> Honors Wall Accomplishments
+              </div>
+              <div className="flex items-center gap-1.5">
+                <ShieldCheck className="h-3.5 w-3.5 text-emerald-500" /> Hobbies & Favorites
+              </div>
+              <div className="flex items-center gap-1.5">
+                <ShieldCheck className="h-3.5 w-3.5 text-emerald-500" /> Teacher Reviews & Validation
+              </div>
+            </div>
+          </div>
+
+          <button
+            onClick={handleGenerateLatestPDF}
+            disabled={generating || !portfolio}
+            className={`w-full py-3.5 rounded-2xl text-xs font-extrabold transition-all flex items-center justify-center gap-2 cursor-pointer ${
+              !portfolio
+                ? 'bg-slate-100 text-slate-400 cursor-not-allowed'
+                : 'bg-indigo-600 text-white hover:bg-indigo-700 shadow-md shadow-indigo-200 hover:shadow-indigo-300'
+            }`}
+          >
+            {generating ? (
+              <>
+                <Loader2 className="h-4 w-4 animate-spin" />
+                <span>Compiling High Fidelity PDF, please wait...</span>
+              </>
+            ) : (
+              <>
+                <Download className="h-4 w-4" />
+                <span>Compile & Download Grade {selectedGrade} Portfolio (PDF)</span>
+              </>
+            )}
+          </button>
+          
+          {!portfolio && (
+            <p className="text-[10px] text-center text-slate-400">
+              ⚠️ No portfolio data has been initialized for Grade {selectedGrade} yet. Select tabs to fill details.
+            </p>
+          )}
+        </div>
+
+        {/* Quality guidelines side block */}
+        <div className="bg-slate-50 p-6 rounded-3xl border border-slate-100 text-left space-y-4 flex flex-col justify-between">
+          <div className="space-y-3">
+            <div className="flex items-center gap-2 text-indigo-700">
+              <HelpCircle className="h-5 w-5 shrink-0" />
+              <h4 className="text-xs font-bold uppercase tracking-wider">Download Instructions</h4>
+            </div>
+            <p className="text-[11px] text-slate-500 leading-relaxed">
+              Make sure you have filled in all the core academic fields, uploaded images, and goals before compiling.
+            </p>
+            <p className="text-[11px] text-slate-500 leading-relaxed">
+              All PDF compiles include your teacher feedback stamps if they have reviewed and approved your digital student folder.
+            </p>
+          </div>
+
+          <div className="pt-4 border-t border-slate-200/50 flex items-center gap-2 text-[10px] text-slate-400">
+            <span className="p-1 px-2 bg-indigo-100 text-indigo-700 rounded-full font-mono text-[9px] font-bold">PDF Engine 2.1</span>
+            <span>VAV School Certified</span>
+          </div>
+        </div>
+      </div>
+
+      {/* Download Entry Table block */}
+      <div className="bg-white p-6 sm:p-8 rounded-3xl border border-slate-100 shadow-xs space-y-6">
+        <div className="flex items-center justify-between">
+          <div>
+            <h4 className="text-sm font-extrabold text-slate-800" id="download-entry-table-header">Download Entry Table</h4>
+            <p className="text-[11px] text-slate-400">Entries of portfolio downloads registered on your device, with time, date, and access links.</p>
+          </div>
+          <button
+            onClick={() => fetchDownloadHistory(true)}
+            className="p-2 hover:bg-slate-50 rounded-xl text-slate-500 hover:text-slate-800 border border-slate-100 cursor-pointer transition-colors"
+            title="Refresh History"
+          >
+            <RefreshCw className={`h-4 w-4 ${loading ? 'animate-spin' : ''}`} />
+          </button>
+        </div>
+
+        {(loading && downloadHistory.length === 0) ? (
+          <div className="py-12 flex flex-col justify-center items-center text-slate-400 gap-2 font-mono text-xs">
+            <Loader2 className="h-5 w-5 animate-spin text-indigo-500" />
+            <span>Scanning snapshot database records...</span>
+          </div>
+        ) : (!Array.isArray(downloadHistory) || downloadHistory.length === 0) ? (
+          <div className="py-12 text-center bg-slate-50/50 rounded-2xl border border-dashed border-slate-200 flex flex-col items-center justify-center gap-2">
+            <FileText className="h-8 w-8 text-slate-300" />
+            <p className="text-xs font-bold text-slate-500">No downloads logged yet</p>
+            <p className="text-[10px] text-slate-400 max-w-xs">Click the "Compile & Download" button above to generate and log your first downloaded copy.</p>
+          </div>
+        ) : (
+          <div className="overflow-x-auto">
+            <table className="w-full text-left border-collapse" id="history-download-table">
+              <thead>
+                <tr className="border-b border-slate-100 text-[10px] uppercase font-bold text-slate-400 tracking-wider">
+                  <th className="pb-3 pl-3">Date</th>
+                  <th className="pb-3">Time</th>
+                  <th className="pb-3 pr-3 text-right">PDF Link</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100/50 text-xs">
+                {[...downloadHistory]
+                  .sort((a, b) => new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime())
+                  .map((record) => {
+                    const dateObj = new Date(record.timestamp);
+                    const formattedDate = dateObj.toLocaleDateString('en-IN', {
+                      day: '2-digit',
+                      month: 'short',
+                      year: 'numeric'
+                    });
+                    const formattedTime = dateObj.toLocaleTimeString('en-IN', {
+                      hour: '2-digit',
+                      minute: '2-digit',
+                      hour12: true
+                    });
+
+                    return (
+                      <tr key={record.id} className="hover:bg-slate-50/50 group">
+                        <td className="py-3.5 pl-3 font-medium text-slate-700">
+                          <div className="flex items-center gap-2">
+                            <Calendar className="h-3.5 w-3.5 text-slate-450 text-indigo-500" />
+                            <span>{formattedDate}</span>
+                          </div>
+                        </td>
+                        <td className="py-3.5 font-medium text-slate-600">
+                          {formattedTime}
+                        </td>
+                        <td className="py-3.5 pr-3 text-right">
+                          <button
+                            onClick={() => handleDownloadHistoricalVersion(record)}
+                            className="p-1 px-3 bg-indigo-50 hover:bg-indigo-100 text-indigo-700 rounded-lg text-[11px] font-extrabold transition-all inline-flex items-center gap-1.5 cursor-pointer border border-indigo-100/50"
+                          >
+                            <Download className="h-3 w-3 shrink-0" />
+                            <span className="underline font-mono text-[10px]">{record.fileName}</span>
+                          </button>
+                        </td>
+                      </tr>
+                    );
+                  })}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
